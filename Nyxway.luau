@@ -1065,7 +1065,7 @@ function Pathfinding:Ride(Goal)
 	if Landing and ((Landing - Feet) * Flat).Magnitude <= self.Speed * self.Air + 1.3 then
 		local Fresh = if self.Gone and self.Gone >= self.Waited then Now - self.Gone < 0.6 else self.Hopped or Now - self.Waited > 4
 		if Edge > 0.6 then
-			return "Moving", Way, false
+			return "Moving", Way + Keep, false
 		elseif Fresh and self:GetMotion(Top):Dot(Way) <= 0.5 then
 			self.Hop = Landing + Way * 1.2
 			return "Moving", Way, true
@@ -1099,27 +1099,48 @@ function Pathfinding:GetDrift(Feet, Target)
 	local Speed = self.Root.AssemblyLinearVelocity.Y
 	local Square = Speed * Speed + 2 * self.Gravity * (Feet.Y - Target.Y)
 	local Time = if Square > 0 then (Speed + math.sqrt(Square)) / self.Gravity else 0
+	if self.World:Raycast(self.Root.Position, Up * self.Peak, self.Params) then
+		return Line.Unit
+	end
 	return Line.Unit * if Time > 0 then math.min(Line.Magnitude / (self.Humanoid.WalkSpeed * Time), 1) else 1
 end
 
-function Pathfinding:IsSwept(Feet)
-	local Now, Velocity = os.clock(), self.Root.AssemblyLinearVelocity * Flat
+function Pathfinding:Dodge(Feet, Heading)
+	local Now, List = os.clock(), {}
 	for _, Zone in self.Zones or {} do
 		local Part = Zone.Part
 		if Zone.Cost == math.huge and Part.Parent then
 			local Past, At = self.Swept[Part], self.SweptAt[Part]
 			self.Swept[Part], self.SweptAt[Part] = Part.CFrame, Now
 			if Past and Now > At and Past ~= Part.CFrame then
-				for Ahead = 0.05, 0.15, 0.05 do
-					local Offset = Past:Lerp(Part.CFrame, 1 + Ahead / (Now - At)):PointToObjectSpace(Feet + Velocity * Ahead + Up)
-					if math.abs(Offset.X) <= Zone.Half.X + 1.2 and math.abs(Offset.Y) <= Zone.Half.Y + 1.2 and math.abs(Offset.Z) <= Zone.Half.Z + 1.2 then
-						return true
-					end
-				end
+				table.insert(List, { Past = Past, Place = Part.CFrame, Step = Now - At, Half = Zone.Half })
 			end
 		end
 	end
-	return false
+	if #List == 0 then
+		return Heading, false
+	end
+	local function IsSafe(Way, Last, Lift)
+		for Time = 0.04, Last, 0.04 do
+			local Spot = Feet + Way * self.Speed * Time + Up * (1 + math.max(Lift * Time - self.Gravity * Time * Time / 2, 0))
+			for _, Sweeper in List do
+				local Offset = Sweeper.Past:Lerp(Sweeper.Place, 1 + Time / Sweeper.Step):PointToObjectSpace(Spot)
+				if math.abs(Offset.X) <= Sweeper.Half.X + 1.2 and math.abs(Offset.Y) <= Sweeper.Half.Y + 1.2 and math.abs(Offset.Z) <= Sweeper.Half.Z + 1.2 then
+					return false
+				end
+			end
+		end
+		return true
+	end
+	if IsSafe(Heading, 0.35, 0) then
+		return Heading, false
+	elseif IsSafe(Heading, self.Air + 0.15, self.Push) then
+		return Heading, true
+	elseif IsSafe(Zero, 0.35, 0) then
+		self.Best = nil
+		return Zero, false
+	end
+	return Heading, true
 end
 
 function Pathfinding:Start(Goal)
@@ -1218,8 +1239,11 @@ function Pathfinding:Step(Goal)
 	if Leap and Point.Action == "Jump" then
 		Leap = self:CanLeap(Feet, Point.Via or Point.Position, Point.Position)
 	end
-	Leap = Leap or self:IsSwept(Feet)
-	return "Moving", if Toward.Magnitude > 0.01 then Toward.Unit else Zero, Grounded and Leap
+	local Heading = if Toward.Magnitude > 0.01 then Toward.Unit else Zero
+	if Grounded and not Leap then
+		Heading, Leap = self:Dodge(Feet, Heading)
+	end
+	return "Moving", Heading, Grounded and Leap
 end
 
 return Pathfinding
