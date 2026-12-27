@@ -1091,6 +1091,26 @@ function Pathfinding:GetMotion(Part)
 	return Motion
 end
 
+function Pathfinding:GetCarry(Feet, Index)
+	local Points = self.Waypoints
+	local Point, Next = Points[Index], Points[Index + 1]
+	local Line = (Point.Position - Points[math.max(Index - 1, 1)].Position) * Flat
+	local Ahead = Next and (Next.Position - Point.Position) * Flat
+	if not Ahead or Line.Magnitude < 0.05 or Ahead.Magnitude < 0.05 or Ahead.Unit:Dot(Line.Unit) < 0.7 then
+		return
+	end
+	local Speed = self.Root.AssemblyLinearVelocity.Y
+	local Square = Speed * Speed + 2 * self.Gravity * (Feet.Y - Point.Position.Y)
+	if Square <= 0 then
+		return
+	end
+	local Far = Feet + Line.Unit * self.Humanoid.WalkSpeed * (Speed + math.sqrt(Square)) / self.Gravity
+	local Hit = self.World:Raycast(Vector3.new(Far.X, Point.Position.Y + FloorLift, Far.Z), -Up * FloorDrop, self.Params)
+	if Hit and math.abs(Hit.Position.Y - Point.Position.Y) < 1.5 and self:GetCost(Hit.Position, Hit.Material, self.Zones or {}) < math.huge then
+		return Line.Unit
+	end
+end
+
 function Pathfinding:GetDrift(Feet, Target)
 	local Line = (Target - Feet) * Flat
 	if Line.Magnitude < 0.05 then
@@ -1173,8 +1193,9 @@ function Pathfinding:Step(Goal)
 		return "NoPath", Zero, false
 	end
 	self:Measure()
-	local Feet, Swimming = self:GetSurface(), Humanoid:GetState() == Enum.HumanoidStateType.Swimming
-	local Grounded = Swimming or Humanoid.FloorMaterial ~= Enum.Material.Air
+	local State = Humanoid:GetState()
+	local Feet, Swimming = self:GetSurface(), State == Enum.HumanoidStateType.Swimming
+	local Grounded = Swimming or Humanoid.FloorMaterial ~= Enum.Material.Air and State ~= Enum.HumanoidStateType.Jumping and State ~= Enum.HumanoidStateType.Freefall
 	local Points, Over = self.Waypoints, false
 	while Points and self.Index <= #Points do
 		local Past, Landed = self:HasPassed(self.Index, Feet, Grounded)
@@ -1182,6 +1203,10 @@ function Pathfinding:Step(Goal)
 			Over = Past
 			break
 		end
+		self.Index += 1
+	end
+	local Next = Points and Points[self.Index + 1]
+	if Grounded and Next and Next.Action == "Jump" and Points[self.Index].Action == "Walk" and ((Points[self.Index].Position - Feet) * Flat).Magnitude < Humanoid.WalkSpeed * 0.1 then
 		self.Index += 1
 	end
 	local Walking = Points and self.Index <= #Points
@@ -1223,7 +1248,7 @@ function Pathfinding:Step(Goal)
 		Point.Via = nil
 	end
 	if Point.Action == "Jump" and not Grounded then
-		return "Moving", if Point.Via then ((Point.Via - Feet) * Flat).Unit else self:GetDrift(Feet, Point.Position), false
+		return "Moving", if Point.Via then ((Point.Via - Feet) * Flat).Unit else self:GetCarry(Feet, self.Index) or self:GetDrift(Feet, Point.Position), false
 	end
 	if Over and not Grounded then
 		return "Moving", Zero, false
